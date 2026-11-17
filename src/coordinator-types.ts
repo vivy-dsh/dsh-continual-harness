@@ -28,8 +28,8 @@ export type PlanRequest = {
   scope: HarnessScope
   source: 'tool' | 'command'
   instructions?: string
-  /** Superagent ticket that owns the refinement, so cross-domain candidates have a home. */
-  ticketId?: string
+  /** Dream request that owns the refinement, so cross-domain candidates have a home. */
+  requestId?: string
   subjectId?: string
   evidenceRefs?: unknown[]
   crossSession?: boolean

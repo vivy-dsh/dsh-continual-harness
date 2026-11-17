@@ -406,7 +406,7 @@ export function createRefineCoordinator(options: RefineCoordinatorOptions): Refi
           // Manual callers and automatic callers use the same owner. Nothing is
           // applied to harness state or discoverable skill files before this gate.
           for (const edit of (proposal as RefinementProposal).edits.filter(edit => edit.kind === 'skill')) {
-            if (request.source === 'automatic' || !request.ticketId || !request.subjectId || !request.evidenceRefs?.length) return errorResult('validation', 'invalid-request', 'Skill refinement requires an ordinary authorized Dream Ticket, subject and original evidence references', approval)
+            if (request.source === 'automatic' || !request.requestId || !request.subjectId || !request.evidenceRefs?.length) return errorResult('validation', 'invalid-request', 'Skill refinement requires an authorized Dream request, subject and original evidence references', approval)
             if (edit.action === 'delete' || edit.archive === true) return errorResult('validation', 'invalid-proposal', 'Skill removal must be proposed through the owner lifecycle', approval)
             const prior = baseline.entries.skill[edit.id] as import('./types.ts').SkillEntry | undefined
             const entry = { ...prior, ...edit }
@@ -414,7 +414,7 @@ export function createRefineCoordinator(options: RefineCoordinatorOptions): Refi
             try {
               // Staging is the end of this path: a live skill needs a human
               // decision recorded by the owner panel, never an automatic commit.
-              const candidate = options.skillOwner.stageCandidate({ skillId: edit.id, entry: { content: entry.content, ...(entry.description === undefined ? {} : { description: entry.description }), ...(entry.files === undefined ? {} : { files: entry.files }) }, expectedDigest: options.skillOwner.currentDigest(edit.id), subjectId: request.subjectId, ticketId: request.ticketId, evidenceRefs: request.evidenceRefs, idempotencyKey: `refine:${proposal.id}:${edit.id}` })
+              const candidate = options.skillOwner.stageCandidate({ skillId: edit.id, entry: { content: entry.content, ...(entry.description === undefined ? {} : { description: entry.description }), ...(entry.files === undefined ? {} : { files: entry.files }) }, expectedDigest: options.skillOwner.currentDigest(edit.id), subjectId: request.subjectId, requestId: request.requestId, evidenceRefs: request.evidenceRefs, idempotencyKey: `refine:${proposal.id}:${edit.id}` })
               return errorResult('approval', 'human-approval-required', `Skill candidate ${candidate.candidateId} is staged for human review; approve it in the evolution panel`, 'pending')
             } catch (error) { return errorResult('validation', 'invalid-proposal', error instanceof Error ? error.message : String(error), approval) }
           }

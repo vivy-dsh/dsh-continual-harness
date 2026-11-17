@@ -14,7 +14,7 @@ afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { force: true, r
 
 const INPUT: SkillCandidateInput = {
   skillId: 'reviewed-skill', entry: { content: 'Run the reviewed procedure.', description: 'Use when testing review.' },
-  expectedDigest: null, subjectId: 'subject-one', ticketId: 'ticket-one',
+  expectedDigest: null, subjectId: 'subject-one', requestId: 'ticket-one',
   evidenceRefs: [{ sessionId: 's1', eventId: 'primary-e1' }], idempotencyKey: 'candidate-one',
 }
 

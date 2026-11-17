@@ -290,7 +290,7 @@ export function apply(ctx: Context, config: Config): void {
   // coordinator carries the post-apply diagnostics runner, so tool, command,
   // and automatic gate all see one report per commit.
   installHostRequestSnapshot(ctx)
-  // Production refinement always enters ordinary Superagent Input/Ticket control.
+  // Production refinement always asks Evolution for one Dream refinement Session.
   // The legacy planning library remains available to tests and embedders only.
   const coordinator = createManualDreamCoordinator(candidateHome)
   registerHarnessTool(ctx, coordinator, {

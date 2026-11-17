@@ -19,7 +19,7 @@ import type { HarnessStore } from './store.ts'
 import type { DiagnosticReport, MaterializationResult } from './types.ts'
 import { suggestWrapup } from './wrapup.ts'
 
-const DESCRIPTION = 'Submit manual refinement only when the user explicitly asks to refine or save this session workflow as a skill. This queues an ordinary Superagent Input and Ticket through Evolution; it does not directly modify assets. Do not invoke autonomously after failures or successful tactics. Startup AutoDream owns automatic evolution. Skills and persona changes become owner candidates that stay inert until the user approves them in its panel; there is no automatic publication. ActMem owns memory and Laputa owns persona. Defaults to evidence from the current session. Use cross_session only when the user explicitly requests cross-session refinement.'
+const DESCRIPTION = 'Submit manual refinement only when the user explicitly asks to refine or save this session workflow as a skill. This creates one Dream refinement Session through Evolution; it does not directly modify assets. Do not invoke autonomously after failures or successful tactics. Startup AutoDream owns automatic evolution. Skills and persona changes become owner candidates that stay inert until the user approves them in its panel; there is no automatic publication. ActMem owns memory and Laputa owns persona. Defaults to evidence from the current session. Use cross_session only when the user explicitly requests cross-session refinement.'
 
 /** Tool-facing options resolved by the plugin. */
 export interface ToolOptions {
@@ -237,10 +237,6 @@ export function registerHarnessTool(ctx: Context, coordinator: RefineCoordinator
         type: 'string',
         description: 'Legacy direct rollback is refused. Request a validated owner rollback through a new manual refinement instead.',
       },
-      ticket_id: {
-        type: 'string',
-        description: 'Legacy hint only. Evolution creates and verifies the ordinary Ticket for this manual request.',
-      },
       cross_session: { type: 'boolean', description: 'Use cross-session evidence only on the user\'s explicit request. Defaults to false.' },
     },
     output: {
@@ -253,7 +249,7 @@ export function registerHarnessTool(ctx: Context, coordinator: RefineCoordinator
       const global = args.global ?? options.defaultGlobal
       const request = args.rollback_id
         ? { mode: 'rollback' as const, source: 'tool' as const, scope: global ? 'global' as const : 'local' as const, rollbackId: args.rollback_id, agent, signal: exec.signal }
-        : { mode: 'plan' as const, source: 'tool' as const, scope: global ? 'global' as const : 'local' as const, agent, ...(args.instructions === undefined ? {} : { instructions: args.instructions }), ...(args.ticket_id === undefined ? {} : { ticketId: args.ticket_id }), ...(args.cross_session === true ? { crossSession: true } : {}), signal: exec.signal }
+        : { mode: 'plan' as const, source: 'tool' as const, scope: global ? 'global' as const : 'local' as const, agent, ...(args.instructions === undefined ? {} : { instructions: args.instructions }), ...(args.cross_session === true ? { crossSession: true } : {}), signal: exec.signal }
       const execution = await coordinator.execute(request)
       return summarizeExecution(execution, global ? 'global' : 'local')
     },

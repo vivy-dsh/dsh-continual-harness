@@ -7,10 +7,10 @@
  * handed over the loopback component channel. The candidate body stays here;
  * only its digest travels, so Evolution never becomes a second copy of an asset.
  *
- * Evolution requires a Superagent Ticket on every Proposal, so a candidate that
- * arrives without one waits in `owner_candidates.jsonl` until a later call
- * brings a ticket. Nothing is ever silently discarded, and an unreachable
- * Evolution defers rather than fails.
+ * Evolution requires an external work-item id on every Proposal (the record
+ * store's `ticket_id` column), so a candidate that arrives without one waits in
+ * `owner_candidates.jsonl` until a later call brings a Dream request id. Nothing
+ * is ever silently discarded, and an unreachable Evolution defers rather than fails.
  * @module dsh-continual-harness
  */
 
@@ -146,14 +146,14 @@ async function deliver(home: string, entry: PendingCandidate, ticketId: string, 
 
 /**
  * Drain the pending ledger, then hand over this refinement's candidates.
- * A ticketId on this call also releases entries that arrived without one; an
- * entry that still has no ticket stays put.
+ * A request id on this call also releases entries that arrived without one; an
+ * entry that still carries no work item stays put.
  */
 export async function forwardAppliedOwnerCandidates(input: {
   home: string
   harnessRoot: string
   refinement: RefinementResult
-  ticketId?: string
+  requestId?: string
   refs?: Record<string, unknown>
   call?: ComponentCall
 }): Promise<OwnerCandidateReport> {
@@ -162,12 +162,13 @@ export async function forwardAppliedOwnerCandidates(input: {
   const remaining: PendingCandidate[] = []
 
   for (const entry of readPending(input.harnessRoot)) {
-    const ticketId = input.ticketId ?? entry.ticketId ?? undefined
-    if (!ticketId) {
+    // `entry.ticketId` is the record store's external work-item column, not a Superagent concept.
+    const workItem = input.requestId ?? entry.ticketId ?? undefined
+    if (!workItem) {
       remaining.push(entry)
       continue
     }
-    const outcome = await deliver(input.home, entry, ticketId, call)
+    const outcome = await deliver(input.home, entry, workItem, call)
     if (outcome === 'forwarded') report.forwarded += 1
     else if (outcome === 'failed') report.failed += 1
     else {
@@ -184,14 +185,14 @@ export async function forwardAppliedOwnerCandidates(input: {
       summary: String(input.refinement.summary ?? ''),
       scope: String(input.refinement.scope ?? 'local'),
       refs: input.refs ?? {},
-      ticketId: input.ticketId ?? null,
+      ticketId: input.requestId ?? null,
     }
-    if (!input.ticketId) {
+    if (!input.requestId) {
       remaining.push(entry)
       report.deferred += 1
       continue
     }
-    const outcome = await deliver(input.home, entry, input.ticketId, call)
+    const outcome = await deliver(input.home, entry, input.requestId, call)
     if (outcome === 'forwarded') report.forwarded += 1
     else if (outcome === 'failed') report.failed += 1
     else {
@@ -234,7 +235,7 @@ export async function retryPendingOwnerCandidates(input: {
 
 /** What one candidate hand-off needs from its host: deliver, and drain on load. */
 export interface OwnerCandidateHandoff {
-  forward(input: { refinement: RefinementResult; ticketId?: string; refs: Record<string, unknown> }): Promise<OwnerCandidateReport>
+  forward(input: { refinement: RefinementResult; requestId?: string; refs: Record<string, unknown> }): Promise<OwnerCandidateReport>
   retryPending(): Promise<OwnerCandidateReport>
 }
 
@@ -260,10 +261,10 @@ export function decorateWithOwnerCandidates(inner: RefineCoordinator, handoff: O
       const refinement = execution.refinement
       if (execution.commitStatus === 'not-committed' || refinement === undefined) return execution
       if (ownerCandidatesOf(refinement).length === 0) return execution
-      const ticketId = 'ticketId' in request ? request.ticketId : undefined
+      const requestId = 'requestId' in request ? request.requestId : undefined
       const report = await handoff.forward({
         refinement,
-        ...(ticketId === undefined ? {} : { ticketId }),
+        ...(requestId === undefined ? {} : { requestId }),
         refs: { sessionKey: request.agent.session.id },
       })
       return { ...execution, ownerCandidates: report }

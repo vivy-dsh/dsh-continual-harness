@@ -6,9 +6,9 @@ import { isHarnessOwnedBundle, referencedFilePaths, renderSkillMarkdown, validat
 
 export interface SkillAsset { content: string; description?: string; files?: Record<string, string> }
 export interface SkillCandidateInput {
-  skillId: string; entry: SkillAsset; expectedDigest: string | null; subjectId: string; ticketId: string
-  /** The frozen Dream request this candidate belongs to; a Ticket may own several. */
-  requestId?: string
+  skillId: string; entry: SkillAsset; expectedDigest: string | null; subjectId: string
+  /** The frozen Dream request that authorizes this candidate; the owner re-checks it before staging. */
+  requestId: string
   evidenceRefs: unknown[]; idempotencyKey: string
   rollbackOf?: string
 }
@@ -33,7 +33,7 @@ export interface OwnerPublication {
 export interface BundleFile { name: string; content: string }
 /** One staged candidate as a human reviewer sees it: the body is the review material. */
 export interface PendingCandidate {
-  candidateId: string; skillId: string; subjectId: string; ticketId: string; evidenceRefs: Record<string, unknown>[]
+  candidateId: string; skillId: string; subjectId: string; requestId: string; evidenceRefs: Record<string, unknown>[]
   bundleDigest: string; baselineDigest: string | null
   description: string; files: string[]; content: string; stagedAt: string
   /** Rendered candidate bundle (`SKILL.md` + attachments) and the live baseline it was staged from. */
@@ -41,7 +41,7 @@ export interface PendingCandidate {
 }
 /** One already-decided candidate and what it produced, for the reviewer's history. */
 export interface OwnerDecisionView {
-  candidateId: string; skillId: string; subjectId: string; ticketId: string
+  candidateId: string; skillId: string; subjectId: string; requestId: string
   decision: DecisionKind; decidedAt: string; bundleDigest: string
   publication: { publicationId: string; version: number } | null
 }
@@ -126,7 +126,7 @@ export class SkillOwner {
           const files = readBundle(dir), bundleDigest = assetDigest(files)
           if (bundleDigest !== assetDigest(bundleFiles(entry.id, entry))) continue
           const asset: SkillAsset = { content: entry.content, ...(entry.description === undefined ? {} : { description: entry.description }), ...(entry.files === undefined ? {} : { files: entry.files }) }
-          const candidate: OwnerCandidate = { skillId: entry.id, entry: asset, expectedDigest: null, subjectId: 'legacy-owner-migration', ticketId: 'legacy-owner-migration', evidenceRefs: [{ kind: 'legacy-owned-bundle', bundleDigest }], idempotencyKey: `migration:${entry.id}`, candidateId: randomUUID(), bundleDigest, baselineDigest: null, status: 'staged', stagedAt: new Date(0).toISOString() }
+          const candidate: OwnerCandidate = { skillId: entry.id, entry: asset, expectedDigest: null, subjectId: 'legacy-owner-migration', requestId: 'legacy-owner-migration', evidenceRefs: [{ kind: 'legacy-owned-bundle', bundleDigest }], idempotencyKey: `migration:${entry.id}`, candidateId: randomUUID(), bundleDigest, baselineDigest: null, status: 'staged', stagedAt: new Date(0).toISOString() }
           const candidateDir = join(this.root, 'candidates', candidate.candidateId)
           writeBundle(join(candidateDir, 'bundle'), files); immutable(join(candidateDir, 'candidate.json'), candidate)
           const versionDir = join(this.root, 'versions', bundleDigest)
@@ -202,7 +202,7 @@ export class SkillOwner {
       const publication = this.publicationFor(candidate.candidateId)
       result.push({
         candidateId: candidate.candidateId, skillId: candidate.skillId, subjectId: candidate.subjectId,
-        ticketId: candidate.ticketId, decision: decision.decision, decidedAt: decision.decidedAt,
+        requestId: candidate.requestId, decision: decision.decision, decidedAt: decision.decidedAt,
         bundleDigest: candidate.bundleDigest,
         publication: publication ? { publicationId: publication.publicationId, version: publication.version } : null,
       })
@@ -250,7 +250,7 @@ export class SkillOwner {
       if (this.decision(candidate.candidateId)) continue
       result.push({
         candidateId: candidate.candidateId, skillId: candidate.skillId, subjectId: candidate.subjectId,
-        ticketId: candidate.ticketId, evidenceRefs: this.compactRefs(candidate.evidenceRefs),
+        requestId: candidate.requestId, evidenceRefs: this.compactRefs(candidate.evidenceRefs),
         bundleDigest: candidate.bundleDigest,
         baselineDigest: candidate.baselineDigest, description: candidate.entry.description ?? '',
         files: Object.keys(candidate.entry.files ?? {}), content: candidate.entry.content, stagedAt: candidate.stagedAt,
@@ -262,7 +262,7 @@ export class SkillOwner {
   }
   stageCandidate(input: SkillCandidateInput): OwnerCandidate {
     safeId(input.skillId); assertAsset(input.entry)
-    if (!input.subjectId || !input.ticketId || !input.idempotencyKey || !Array.isArray(input.evidenceRefs) || input.evidenceRefs.length === 0) fail('Candidate requires subject, ticket, idempotency and original evidence references')
+    if (!input.subjectId || !input.requestId || !input.idempotencyKey || !Array.isArray(input.evidenceRefs) || input.evidenceRefs.length === 0) fail('Candidate requires subject, Dream request, idempotency and original evidence references')
     if (input.expectedDigest !== null && !/^[a-f0-9]{64}$/.test(input.expectedDigest)) fail('Explicit baseline digest or null is required')
     return this.locked(() => {
       const key = assetDigest(input.idempotencyKey), index = join(this.root, 'stage-keys', `${key}.json`)
@@ -330,7 +330,7 @@ export class SkillOwner {
    * Commit an approved candidate that already carries a decision receipt.
    * Publication authority is that recorded decision bound to this exact bundle
    * digest, plus the baseline CAS check; there is no validation runner and no
-   * Ticket requirement on this path.
+   * Dream request requirement on this path.
    */
   publishCandidate(input: { candidateId: string; idempotencyKey: string; subjectId: string }): OwnerPublication {
     const candidate = this.candidate(input.candidateId)

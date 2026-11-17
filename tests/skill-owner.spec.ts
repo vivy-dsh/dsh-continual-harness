@@ -11,7 +11,7 @@ afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { force: true, r
 function fixture(options: { skillsDir?: string } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'skill-owner-')); dirs.push(root)
   const owner = new SkillOwner(root, options.skillsDir === undefined ? {} : { skillsDir: options.skillsDir })
-  const input: SkillCandidateInput = { skillId: 'test-skill', entry: { content: 'Run the trusted procedure.', description: 'Use when testing.' }, expectedDigest: null, subjectId: 'subject-one', ticketId: 'ticket-one', evidenceRefs: [{ sessionId: 's1', eventId: 'primary-e1' }], idempotencyKey: 'candidate-one' }
+  const input: SkillCandidateInput = { skillId: 'test-skill', entry: { content: 'Run the trusted procedure.', description: 'Use when testing.' }, expectedDigest: null, subjectId: 'subject-one', requestId: 'ticket-one', evidenceRefs: [{ sessionId: 's1', eventId: 'primary-e1' }], idempotencyKey: 'candidate-one' }
   const approve = (candidateId: string, expectedBundleDigest: string) => owner.decide({ candidateId, decision: 'approved', confirm: true, expectedBundleDigest })
   const publish = async (candidateId: string, idempotencyKey = 'publication-one') => {
     const candidate = owner.status({ candidateId }) as { bundleDigest: string }
@@ -112,7 +112,7 @@ describe('immutable SkillOwner gate', () => {
     expect(owner.migrateLegacy([entry, { ...entry, id: 'user-skill' }])).toEqual(['old-skill'])
     expect(owner.currentDigest('old-skill')).not.toBeNull()
     expect(readFileSync(userFile, 'utf8')).toBe('User content')
-    expect(() => owner.stageCandidate({ skillId: 'user-skill', entry: { content: 'overwrite' }, expectedDigest: null, subjectId: 's', ticketId: 't', evidenceRefs: ['e'], idempotencyKey: 'x' })).toThrow('migrated by its owner')
+    expect(() => owner.stageCandidate({ skillId: 'user-skill', entry: { content: 'overwrite' }, expectedDigest: null, subjectId: 's', requestId: 't', evidenceRefs: ['e'], idempotencyKey: 'x' })).toThrow('migrated by its owner')
     expect(existsSync(join(skillsDir, 'old-skill', 'SKILL.md'))).toBe(true)
   })
   it('keeps canonical digest order independent of key order', () => {
@@ -165,7 +165,7 @@ describe('immutable SkillOwner gate', () => {
     const pending = owner.pending().find(item => item.skillId === 'test-skill')!
     expect(pending.bundle.map(file => file.name).sort()).toEqual(['SKILL.md', 'scripts/run.sh'])
     expect(pending.baselineBundle?.map(file => file.name)).toEqual(['SKILL.md'])
-    expect(pending.ticketId).toBe('ticket-one')
+    expect(pending.requestId).toBe('ticket-one')
     expect(pending.subjectId).toBe('subject-one')
     expect(pending.evidenceRefs[0]).toMatchObject({ sessionId: 's1', eventId: 'primary-e1' })
   })

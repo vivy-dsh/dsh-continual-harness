@@ -26,9 +26,9 @@ function result(edits: AppliedRefinementEdit[], overrides: Partial<RefinementRes
 }
 
 /** A stub request: the decorator reads only the mode, the ticket and the session id. */
-function planRequest(ticketId?: string): RefineRequest {
+function planRequest(requestId?: string): RefineRequest {
   const agent = { session: { id: 'sess-1' } } as unknown as Agent
-  return { mode: 'plan', agent, scope: 'local', source: 'tool', ...(ticketId === undefined ? {} : { ticketId }) }
+  return { mode: 'plan', agent, scope: 'local', source: 'tool', ...(requestId === undefined ? {} : { requestId }) }
 }
 
 const ZERO: OwnerCandidateReport = { forwarded: 0, deferred: 0, failed: 0 }
@@ -91,7 +91,7 @@ describe('decorateWithOwnerCandidates', () => {
     const decorated = decorateWithOwnerCandidates(inner, { forward, retryPending: async () => ZERO })
     const execution = await decorated.execute(planRequest('T-5'))
     expect(execution.ownerCandidates).toEqual({ forwarded: 1, deferred: 0, failed: 0 })
-    expect(forward).toHaveBeenCalledWith({ refinement: committed.refinement, ticketId: 'T-5', refs: { sessionKey: 'sess-1' } })
+    expect(forward).toHaveBeenCalledWith({ refinement: committed.refinement, requestId: 'T-5', refs: { sessionKey: 'sess-1' } })
   })
 
   it('leaves a rollback alone: replaying recorded history is not a new candidate', async () => {

@@ -137,9 +137,9 @@ export function registerSkillOwnerPanel(ctx: Context, owner: SkillOwner): () => 
           const current = owner.currentDigest(skillId)
           const previous = owner.previousPublication(skillId)
           if (!current || !previous) return failure(res, 422, 'ROLLBACK_UNAVAILABLE', '没有可回滚的更早版本', '一个技能至少发布过两个版本才能回滚')
-          const source = owner.status({ candidateId: previous.candidateId }) as { subjectId: string; ticketId: string; evidenceRefs: unknown[] }
+          const source = owner.status({ candidateId: previous.candidateId }) as { subjectId: string; requestId: string; evidenceRefs: unknown[] }
           const candidate = owner.stageRollback({
-            skillId, expectedDigest: current, subjectId: source.subjectId, ticketId: source.ticketId,
+            skillId, expectedDigest: current, subjectId: source.subjectId, requestId: source.requestId,
             evidenceRefs: source.evidenceRefs, idempotencyKey: `rollback:${previous.publicationId}`, rollbackOf: previous.publicationId,
           })
           return send(res, 200, { ok: true, candidate, previous: { version: previous.version, publicationId: previous.publicationId } })

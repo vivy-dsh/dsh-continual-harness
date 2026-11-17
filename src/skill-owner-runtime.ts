@@ -8,15 +8,15 @@ import { registerSkillOwnerPanel } from './panel.ts'
 
 /**
  * Production capability wiring. Staging stays on the component channel (it is
- * provenance-checked against the live Dream Ticket); promotion is served only by
+ * provenance-checked against the live Dream request); promotion is served only by
  * the human panel, so no IPC caller can approve a candidate.
  */
 export function createRuntimeSkillOwner(ctx: Context, home: string, skillsDir: string): SkillOwner {
   const owner = new SkillOwner(join(home, 'harness', 'skill-owner'), { skillsDir })
-  const authorize = async (request: { ticketId: string; subjectId: string; skillId: string }, scope: string) => {
+  const authorize = async (request: { requestId: string; subjectId: string; skillId: string }, scope: string) => {
     const input = request as SkillCandidateInput
-    const result = await callComponent({ home, name: 'evolution', path: '/dream/authorize', body: { ticketId: input.ticketId, subjectId: input.subjectId, ...(input.requestId ? { requestId: input.requestId } : {}), skillId: input.skillId, entryDigest: assetDigest(input.entry), expectedDigest: input.expectedDigest, evidenceRefs: input.evidenceRefs, scope } })
-    if (result?.authorized !== true) throw Object.assign(new Error('Live Superagent Ticket authorization is required'), { code: 'SKILL_TICKET_REQUIRED' })
+    const result = await callComponent({ home, name: 'evolution', path: '/dream/authorize', body: { requestId: input.requestId, subjectId: input.subjectId, skillId: input.skillId, entryDigest: assetDigest(input.entry), expectedDigest: input.expectedDigest, evidenceRefs: input.evidenceRefs, scope } })
+    if (result?.authorized !== true) throw Object.assign(new Error('A live Dream request authorization is required'), { code: 'SKILL_DREAM_REQUEST_REQUIRED' })
   }
   ctx.inject(['skills'], inner => {
     const registry = inner.get('skills') as { registerProvider(factory: (control: { invalidate(): void }) => ReturnType<SkillOwner['provider']>): void }
