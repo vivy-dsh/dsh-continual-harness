@@ -763,25 +763,70 @@ describe('isHarnessStateSource across the source-kind migration', () => {
 // Those library semantics are covered by coordinator/store suites; the live adapter
 // must fail closed when the ordinary Evolution control plane is unavailable.
 describe('manual Dream control plane', () => {
+  /**
+   * These cases assert what happens WITHOUT a control plane, so the ambient one must not
+   * leak in. `apply()` reads `process.env.DSH_HOME` to decide whether an Evolution channel
+   * exists at all; when the suite runs inside a live deployment (as it does under the
+   * panel's own shell), that variable points at the real home, `callComponent` finds the
+   * running Evolution's `runtime.json`, and the "unavailable" case really files a Dream
+   * request and launches a Session against production state. That is not a test.
+   */
+  const withoutEvolutionHome = async (body: () => Promise<void>): Promise<void> => {
+    const saved = process.env.DSH_HOME
+    delete process.env.DSH_HOME
+    try { await body() } finally {
+      if (saved === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = saved
+    }
+  }
+
   it.each([
     { global: true },
     { global: false },
     { rollback_id: 'legacy-refinement' },
     { instructions: 'save this workflow', cross_session: true },
   ])('never writes assets or calls the planner without Evolution: %j', async args => {
-    const home = tempHome(), ctx = new Context(), llm = makePlanLlm(PLAN)
-    await ctx.plugin(SystemPrompt)
-    await mountAgentRegistry(ctx)
-    await mountToolRuntime(ctx)
-    ctx.provide('llm', llm as never)
-    await ctx.plugin(plugin, pluginConfig(home))
-    const json = resultJson(await execute(ctx, 'harness_refine', args, stubAgent('manual-gate').agent))
-    expect(json.refinement_id).toBe('none')
-    expect(json.applied).toBe(0)
-    expect(json.summary).toContain('DSH_HOME')
-    expect(llm.callCount).toBe(0)
-    const store = new HarnessStore(new Context(), { harnessRoot: home, skillsDir: join(home, 'skills') })
-    expect(store.globalState().entries.skill).toEqual({})
-    expect(existsSync(join(home, 'skills', 'm1'))).toBe(false)
+    await withoutEvolutionHome(async () => {
+      const home = tempHome(), ctx = new Context(), llm = makePlanLlm(PLAN)
+      await ctx.plugin(SystemPrompt)
+      await mountAgentRegistry(ctx)
+      await mountToolRuntime(ctx)
+      ctx.provide('llm', llm as never)
+      await ctx.plugin(plugin, pluginConfig(home))
+      const json = resultJson(await execute(ctx, 'harness_refine', args, stubAgent('manual-gate').agent))
+      expect(json.refinement_id).toBe('none')
+      expect(json.applied).toBe(0)
+      expect(json.summary).toContain('DSH_HOME')
+      expect(llm.callCount).toBe(0)
+      const store = new HarnessStore(new Context(), { harnessRoot: home, skillsDir: join(home, 'skills') })
+      expect(store.globalState().entries.skill).toEqual({})
+      expect(existsSync(join(home, 'skills', 'm1'))).toBe(false)
+    })
+  })
+
+  // The other half of "no control plane": DSH_HOME exists but nothing is listening on the
+  // component channel. It must fail closed and say so, and it must not reach the network.
+  it('fails closed when DSH_HOME is set but no Evolution runtime answers', async () => {
+    const saved = process.env.DSH_HOME
+    const sandbox = tempHome()
+    process.env.DSH_HOME = sandbox
+    try {
+      const home = tempHome(), ctx = new Context(), llm = makePlanLlm(PLAN)
+      await ctx.plugin(SystemPrompt)
+      await mountAgentRegistry(ctx)
+      await mountToolRuntime(ctx)
+      ctx.provide('llm', llm as never)
+      await ctx.plugin(plugin, pluginConfig(home))
+      const json = resultJson(await execute(ctx, 'harness_refine', { global: true }, stubAgent('no-runtime').agent))
+      expect(json.refinement_id).toBe('none')
+      expect(json.applied).toBe(0)
+      expect(json.summary).toContain('unavailable')
+      expect(llm.callCount).toBe(0)
+      // Nothing was created in the sandbox home either: no request, no session, no assets.
+      expect(existsSync(join(sandbox, 'evolution', 'dream'))).toBe(false)
+    } finally {
+      if (saved === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = saved
+    }
   })
 })
