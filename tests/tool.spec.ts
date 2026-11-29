@@ -6,10 +6,11 @@ import { Context } from '@deepseek-ai/cordis'
 import { AgentRegistry } from '@deepseek-ai/dsh-agent'
 import { stubInbox } from './fake-inbox.ts'
 import type { Agent, AgentStatus } from '@deepseek-ai/dsh-agent'
-import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import type { ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import { MAX_BENCH_CASES } from '../src/benchmark.ts'
 import { captureReferenceSnapshot, loadBenchmark, loadReferenceSnapshot } from '../src/benchmark-store.ts'
@@ -17,6 +18,7 @@ import type { BenchmarkDecision, ExecutorEvidence } from '../src/benchmark.ts'
 import type { RefineCoordinator } from '../src/coordinator-types.ts'
 import { errorMessage, makeFakeLlm, pairedFeedback, pairedReplies, SCORE_70, VALID_EVIDENCE } from './fake-llm.ts'
 import { HarnessStore } from '../src/store.ts'
+import { executeToolFixture } from './tool-fixture.ts'
 import { registerBenchmarkTool } from '../src/tool-benchmark.ts'
 import type { BenchmarkToolOptions } from '../src/tool-benchmark.ts'
 import { registerHarnessTool } from '../src/tool.ts'
@@ -24,6 +26,17 @@ import type { ToolOptions } from '../src/tool.ts'
 import type { MaterializationResult, RefinementResult } from '../src/types.ts'
 
 const testToolSignal = new AbortController().signal
+
+async function mountAgentRegistry(ctx: Context): Promise<void> {
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionProjectionRegistry)
+  await ctx.plugin(AgentRegistry)
+}
+
+async function mountToolRuntime(ctx: Context): Promise<void> {
+  await ctx.plugin(ToolRuntime)
+  await ctx.plugin(NativeToolExecutor)
+}
 const tempDirs: string[] = []
 
 function tempHome(): string {
@@ -104,21 +117,15 @@ function refinementResult(id: string, edits: RefinementResult['appliedEdits'] = 
 async function mountRefineTool(coordinator: RefineCoordinator, options: ToolOptions): Promise<Context> {
   const ctx = new Context()
   await ctx.plugin(SystemPrompt)
-  await ctx.plugin(AgentRegistry)
-  await ctx.plugin(ToolRuntime)
+  await mountAgentRegistry(ctx)
+  await mountToolRuntime(ctx)
   registerHarnessTool(ctx, coordinator, options)
   return ctx
 }
 
 /** Execute the harness_refine tool through the live agent. */
 async function executeTool(ctx: Context, name: string, args: unknown, liveAgent: Agent): Promise<ToolExecutionResult> {
-  return ctx.tools.execute({
-    signal: testToolSignal,
-    callId: ToolCallId(`call-${Math.random()}`),
-    name,
-    arguments: args,
-    agent: liveAgent,
-  })
+  return executeToolFixture(ctx, { signal: testToolSignal, name, args, agent: liveAgent })
 }
 
 /** Default benchmark tool options mirroring the spec §5 defaults. */
@@ -136,8 +143,8 @@ const OPTIONS: BenchmarkToolOptions = {
 async function mount(home: string): Promise<{ ctx: Context; store: HarnessStore }> {
   const ctx = new Context()
   await ctx.plugin(SystemPrompt)
-  await ctx.plugin(AgentRegistry)
-  await ctx.plugin(ToolRuntime)
+  await mountAgentRegistry(ctx)
+  await mountToolRuntime(ctx)
   const store = new HarnessStore(ctx, { harnessRoot: home, skillsDir: join(home, 'skills') })
   registerBenchmarkTool(ctx, store, OPTIONS)
   return { ctx, store }
@@ -149,13 +156,7 @@ async function execute(
   args: unknown,
   agent?: Agent,
 ): Promise<ToolExecutionResult> {
-  return ctx.tools.execute({
-    signal: testToolSignal,
-    callId: ToolCallId(`call-${Math.random()}`),
-    name: 'harness_benchmark',
-    arguments: args,
-    ...(agent === undefined ? {} : { agent }),
-  })
+  return executeToolFixture(ctx, { signal: testToolSignal, name: 'harness_benchmark', args, ...(agent === undefined ? {} : { agent }) })
 }
 
 /** Parse the compact JSON returned by a successful tool call. */
@@ -613,11 +614,10 @@ describe('harness_benchmark run', () => {
         yield { type: 'finish' as const, reason: { kind: 'success' as const } }
       },
     } as never)
-    const result = await ctx.tools.execute({
+    const result = await executeToolFixture(ctx, {
       signal: controller.signal,
-      callId: ToolCallId(`call-${Math.random()}`),
       name: 'harness_benchmark',
-      arguments: { action: 'run', reference_snapshot_id: referenceId, refinement_id: refinementId },
+      args: { action: 'run', reference_snapshot_id: referenceId, refinement_id: refinementId },
       agent,
     })
     expect(result.isError).toBe(true)

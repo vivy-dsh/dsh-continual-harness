@@ -21,10 +21,11 @@ import { Context } from '@deepseek-ai/cordis'
 import { AgentRegistry } from '@deepseek-ai/dsh-agent'
 import { stubInbox } from './fake-inbox.ts'
 import type { Agent, AgentStatus } from '@deepseek-ai/dsh-agent'
-import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import type { ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import * as plugin from '../src/index.ts'
 import { appendReview } from '../src/audit.ts'
@@ -34,8 +35,20 @@ import { errorMessage, makeFakeLlm, pairedFeedback, pairedReplies, SCORE_70, SCO
 import { getGlobalHarnessStateDir, getLocalHarnessStateDir, saveHarnessState } from '../src/storage.ts'
 import { HarnessStore } from '../src/store.ts'
 import type { HarnessState } from '../src/types.ts'
+import { executeToolFixture } from './tool-fixture.ts'
 
 const testToolSignal = new AbortController().signal
+
+async function mountAgentRegistry(ctx: Context): Promise<void> {
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionProjectionRegistry)
+  await ctx.plugin(AgentRegistry)
+}
+
+async function mountToolRuntime(ctx: Context): Promise<void> {
+  await ctx.plugin(ToolRuntime)
+  await ctx.plugin(NativeToolExecutor)
+}
 const tempDirs: string[] = []
 
 function tempHome(): string {
@@ -86,8 +99,8 @@ function pluginConfig(root: string) {
 async function mount(home: string): Promise<Context> {
   const ctx = new Context()
   await ctx.plugin(SystemPrompt)
-  await ctx.plugin(AgentRegistry)
-  await ctx.plugin(ToolRuntime)
+  await mountAgentRegistry(ctx)
+  await mountToolRuntime(ctx)
   await ctx.plugin(plugin, pluginConfig(home))
   return ctx
 }
@@ -98,13 +111,7 @@ async function execute(
   args: unknown,
   agent: Agent,
 ): Promise<ToolExecutionResult> {
-  return ctx.tools.execute({
-    signal: testToolSignal,
-    callId: ToolCallId(`call-${Math.random()}`),
-    name: 'harness_benchmark',
-    arguments: args,
-    agent,
-  })
+  return executeToolFixture(ctx, { signal: testToolSignal, name: 'harness_benchmark', args, agent })
 }
 
 /** Parse the compact JSON returned by a successful tool call. */

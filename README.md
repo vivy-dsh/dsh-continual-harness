@@ -130,7 +130,7 @@ Prerequisites: the `tools`, `agents`, `session`, `llm`, `systemPrompt` capabilit
 
 ### dsh version compatibility
 
-Verified against dsh `0.2.0-rc.2` — typecheck, lint, build, the full 651-test suite, and a real profile boot on the 0.2.0-rc.2 runtime — and against `0.1.7-rc.1` with the same suite. One peer range admits every runtime from `0.1.5-rc.1` through `0.2.0-rc.2` (`>=0.1.5-rc.1 <0.2.1`), because that range is exactly what dsh evaluates in its plugin/runtime compatibility gate before mounting a plugin or a profile bundle. dsh `0.1.7` introduced that gate: when a plugin's `@deepseek-ai/dsh*` peers do not satisfy the running version, its profile bundle is skipped, so widening the range is what keeps one source loadable on both the older and the current runtime. Since dsh `0.1.2-alpha.3` no longer provides `@deepseek-ai/dsh-home-paths` inside the profile bundle, the plugin declares it as a hard dependency; `@deepseek-ai/dsh-invariants` is used for types only (dev-time) and is not required at runtime.
+Verified against dsh `0.2.2-rc.3` with `pnpm typecheck`, `pnpm build`, and the full 689-test suite. The `superagent-local` profile also boots on that runtime. The peer ranges now target `>=0.2.2-rc.3 <0.3.0`, matching the DSH compatibility gate that skips a profile bundle when its `@deepseek-ai/dsh*` peers do not satisfy the running version. Earlier releases were separately tested against `0.1.7-rc.1` and `0.2.0-rc.2`. Since dsh `0.1.2-alpha.3` no longer provides `@deepseek-ai/dsh-home-paths` inside the profile bundle, the plugin declares it as a hard dependency; `@deepseek-ai/dsh-invariants` remains type-only and is not required at runtime.
 
 ## Config
 

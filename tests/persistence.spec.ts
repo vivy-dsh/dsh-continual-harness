@@ -23,7 +23,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { SessionFormatUnsupportedError } from '@deepseek-ai/dsh-session-persistence'
-import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { HARNESS_REFINEMENT_EVENT, registerSessionEventType } from '../src/domain.ts'
 
 const tempDirs: string[] = []
@@ -53,10 +53,11 @@ const legacyRefinement = { id: 'legacy-ref-1', summary: 'written before the igno
  * register synchronously (unlike `ctx.plugin`, which defers startup), so
  * direct construction is required here.
  */
-function backend(root: string): JsonlSessionPersistence {
+async function backend(root: string) {
   const ctx = new Context()
   new SessionStore(ctx)
-  return new JsonlSessionPersistence(ctx, { root, compression: 'none' })
+  await ctx.plugin(JsonlSessionPersistence, { root, compression: 'none' })
+  return ctx.sessionPersistence
 }
 
 /** The single plaintext session artifact the backend materialized under `root`. */
@@ -91,7 +92,7 @@ async function seedLegacyLog(
   events: readonly Record<string, unknown>[],
 ): Promise<JsonlSessionPersistence> {
   const header = Session.create(SessionId(id)).header
-  const handle = await backend(root).create(header)
+  const handle = await (await backend(root)).create(header)
   try {
     await handle.flush()
   } finally {

@@ -6,19 +6,33 @@ import { Context } from '@deepseek-ai/cordis'
 import { AgentRegistry, agentEvents } from '@deepseek-ai/dsh-agent'
 import { stubInbox } from './fake-inbox.ts'
 import type { Agent, AgentStatus } from '@deepseek-ai/dsh-agent'
-import { ToolCallId, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { MessageSource } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId, KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
+import SessionStore, { Session, SessionId, KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import type { ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import * as plugin from '../src/index.ts'
 import { loadReviews } from '../src/audit.ts'
 import { HARNESS_REFINEMENT_EVENT, isHarnessStateSource } from '../src/domain.ts'
 import { PLUGIN_LOG_FILE_NAME } from '../src/logfile.ts'
 import { HarnessStore } from '../src/store.ts'
+import { executeToolFixture } from './tool-fixture.ts'
 
 const testToolSignal = new AbortController().signal
+
+async function mountAgentRegistry(ctx: Context): Promise<void> {
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionProjectionRegistry)
+  await ctx.plugin(AgentRegistry)
+}
+
+async function mountToolRuntime(ctx: Context): Promise<void> {
+  await ctx.plugin(ToolRuntime)
+  await ctx.plugin(NativeToolExecutor)
+}
 const tempDirs: string[] = []
 
 function tempHome(): string {
@@ -67,13 +81,7 @@ async function execute(
   args: unknown,
   agent: Agent,
 ): Promise<ToolExecutionResult> {
-  return ctx.tools.execute({
-    signal: testToolSignal,
-    callId: ToolCallId(`call-${Math.random()}`),
-    name,
-    arguments: args,
-    agent,
-  })
+  return executeToolFixture(ctx, { signal: testToolSignal, name, args, agent })
 }
 
 /** Parse the compact JSON returned by a successful tool call. */
@@ -128,8 +136,8 @@ describe('plugin registration', () => {
   it('mounts the plugin and registers the harness_refine tool', async () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(ToolRuntime)
+    await mountAgentRegistry(ctx)
+    await mountToolRuntime(ctx)
     await ctx.plugin(plugin, pluginConfig(tempHome()))
     expect(ctx.tools.get('harness_refine')?.name).toBe('harness_refine')
   })
@@ -137,8 +145,8 @@ describe('plugin registration', () => {
   it('registers harness/refinement in the known session event types for legacy log reads', async () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(ToolRuntime)
+    await mountAgentRegistry(ctx)
+    await mountToolRuntime(ctx)
     await ctx.plugin(plugin, pluginConfig(tempHome()))
     // The persistence read path refuses a log whose event type is outside the
     // known set unless the event is marked ignorable. Older plugin builds
@@ -150,15 +158,15 @@ describe('plugin registration', () => {
   it('registers harness_wrapup by default and skips it when wrapupEnabled is false', async () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(ToolRuntime)
+    await mountAgentRegistry(ctx)
+    await mountToolRuntime(ctx)
     await ctx.plugin(plugin, pluginConfig(tempHome()))
     expect(ctx.tools.get('harness_wrapup')?.name).toBe('harness_wrapup')
 
     const off = new Context()
     await off.plugin(SystemPrompt)
-    await off.plugin(AgentRegistry)
-    await off.plugin(ToolRuntime)
+    await mountAgentRegistry(off)
+    await mountToolRuntime(off)
     await off.plugin(plugin, { ...pluginConfig(tempHome()), wrapupEnabled: false })
     expect(off.tools.get('harness_wrapup')).toBeUndefined()
   })
@@ -166,15 +174,15 @@ describe('plugin registration', () => {
   it('accepts maxInjectedEntriesPerKind and validates it as a positive integer', async () => {
     const ok = new Context()
     await ok.plugin(SystemPrompt)
-    await ok.plugin(AgentRegistry)
-    await ok.plugin(ToolRuntime)
+    await mountAgentRegistry(ok)
+    await mountToolRuntime(ok)
     await ok.plugin(plugin, { ...pluginConfig(tempHome()), maxInjectedEntriesPerKind: 3 })
     expect(ok.tools.get('harness_refine')).toBeDefined()
 
     const bad = new Context()
     await bad.plugin(SystemPrompt)
-    await bad.plugin(AgentRegistry)
-    await bad.plugin(ToolRuntime)
+    await mountAgentRegistry(bad)
+    await mountToolRuntime(bad)
     await expect(
       bad.plugin(plugin, { ...pluginConfig(tempHome()), maxInjectedEntriesPerKind: 1.5 }),
     ).rejects.toThrow()
@@ -183,8 +191,8 @@ describe('plugin registration', () => {
   it('accepts custom skill bundle limits and rejects non-positive values', async () => {
     const ok = new Context()
     await ok.plugin(SystemPrompt)
-    await ok.plugin(AgentRegistry)
-    await ok.plugin(ToolRuntime)
+    await mountAgentRegistry(ok)
+    await mountToolRuntime(ok)
     await ok.plugin(plugin, {
       ...pluginConfig(tempHome()),
       maxSkillFiles: 5,
@@ -195,8 +203,8 @@ describe('plugin registration', () => {
 
     const bad = new Context()
     await bad.plugin(SystemPrompt)
-    await bad.plugin(AgentRegistry)
-    await bad.plugin(ToolRuntime)
+    await mountAgentRegistry(bad)
+    await mountToolRuntime(bad)
     await expect(
       bad.plugin(plugin, { ...pluginConfig(tempHome()), maxSkillFiles: 0 }),
     ).rejects.toThrow()
@@ -210,8 +218,8 @@ describe('governance default mode', () => {
     const home = tempHome()
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(ToolRuntime)
+    await mountAgentRegistry(ctx)
+    await mountToolRuntime(ctx)
     const llm = makeLlm([])
     ctx.provide('llm', llm as never)
     await ctx.plugin(plugin, {
@@ -242,8 +250,8 @@ describe('governance config defaults', () => {
     const home = tempHome()
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(ToolRuntime)
+    await mountAgentRegistry(ctx)
+    await mountToolRuntime(ctx)
     await ctx.plugin(plugin, pluginConfig(home))
 
     // logToFile defaults to true: the exporter attached during apply lazily
@@ -259,8 +267,8 @@ describe('governance config defaults', () => {
     const home = tempHome()
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(ToolRuntime)
+    await mountAgentRegistry(ctx)
+    await mountToolRuntime(ctx)
     await ctx.plugin(plugin, { ...pluginConfig(home), logToFile: false })
 
     ctx.logger('harness').info('not persisted')
@@ -274,8 +282,8 @@ describe('optional refine command capability', () => {
   it('mounts without a commands capability, keeps the normal tools, and warns once', async () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(ToolRuntime)
+    await mountAgentRegistry(ctx)
+    await mountToolRuntime(ctx)
     const warns: string[] = []
     ctx.logger.exporter({
       levels: { default: 3 },
@@ -293,8 +301,8 @@ describe('optional refine command capability', () => {
   it('registers the refine command through a commands capability and unregisters it on unload', async () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(ToolRuntime)
+    await mountAgentRegistry(ctx)
+    await mountToolRuntime(ctx)
     const dispose = vi.fn()
     const register = vi.fn(() => dispose)
     ctx.provide('commands', { register })
@@ -309,15 +317,15 @@ describe('benchmark tool registration', () => {
   it('registers the harness_benchmark tool by default and skips it when disabled', async () => {
     const on = new Context()
     await on.plugin(SystemPrompt)
-    await on.plugin(AgentRegistry)
-    await on.plugin(ToolRuntime)
+    await mountAgentRegistry(on)
+    await mountToolRuntime(on)
     await on.plugin(plugin, pluginConfig(tempHome()))
     expect(on.tools.get('harness_benchmark')?.name).toBe('harness_benchmark')
 
     const off = new Context()
     await off.plugin(SystemPrompt)
-    await off.plugin(AgentRegistry)
-    await off.plugin(ToolRuntime)
+    await mountAgentRegistry(off)
+    await mountToolRuntime(off)
     await off.plugin(plugin, { ...pluginConfig(tempHome()), benchmark: { enabled: false } })
     expect(off.tools.get('harness_benchmark')).toBeUndefined()
   })
@@ -325,8 +333,8 @@ describe('benchmark tool registration', () => {
   it('accepts explicit benchmark config and still registers the tool', async () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(ToolRuntime)
+    await mountAgentRegistry(ctx)
+    await mountToolRuntime(ctx)
     await ctx.plugin(plugin, {
       ...pluginConfig(tempHome()),
       benchmark: { enabled: true, defaultRuns: 2, maxRuns: 5, passThreshold: 70, regressionTolerance: 5, maxFailedCells: 1 },
@@ -337,8 +345,8 @@ describe('benchmark tool registration', () => {
   it('keeps the existing tools registered when the benchmark tool is on', async () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(ToolRuntime)
+    await mountAgentRegistry(ctx)
+    await mountToolRuntime(ctx)
     await ctx.plugin(plugin, pluginConfig(tempHome()))
     expect(ctx.tools.get('harness_refine')?.name).toBe('harness_refine')
     expect(ctx.tools.get('harness_wrapup')?.name).toBe('harness_wrapup')
@@ -351,8 +359,8 @@ describe('harness-state projection', () => {
     const home = tempHome()
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(ToolRuntime)
+    await mountAgentRegistry(ctx)
+    await mountToolRuntime(ctx)
     await ctx.plugin(plugin, pluginConfig(home))
 
     const { agent } = stubAgent('projected')
@@ -397,8 +405,8 @@ describe('harness-state projection', () => {
     const home = tempHome()
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(ToolRuntime)
+    await mountAgentRegistry(ctx)
+    await mountToolRuntime(ctx)
     await ctx.plugin(plugin, pluginConfig(home))
 
     const { agent, session } = stubAgent('projected-replace')
@@ -453,8 +461,8 @@ describe('harness-state projection', () => {
     const home = tempHome()
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(ToolRuntime)
+    await mountAgentRegistry(ctx)
+    await mountToolRuntime(ctx)
     await ctx.plugin(plugin, { ...pluginConfig(home), maxInjectedEntriesPerKind: 1 })
 
     const { agent, session } = stubAgent('gated-no-evidence')
@@ -509,8 +517,8 @@ describe('harness-state projection', () => {
     const home = tempHome()
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(ToolRuntime)
+    await mountAgentRegistry(ctx)
+    await mountToolRuntime(ctx)
     await ctx.plugin(plugin, { ...pluginConfig(home), maxInjectedEntriesPerKind: 1, injectionAnchor: 'query' })
 
     const { agent, session } = stubAgent('gated-topic-switch')
@@ -561,8 +569,8 @@ describe('harness-state projection', () => {
     const home = tempHome()
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(ToolRuntime)
+    await mountAgentRegistry(ctx)
+    await mountToolRuntime(ctx)
     await ctx.plugin(plugin, { ...pluginConfig(home), injectionAnchor: 'stable' })
 
     const { agent, session } = stubAgent('gated-stable-anchor')
@@ -625,8 +633,8 @@ describe('harness-state projection', () => {
     const home = tempHome()
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(ToolRuntime)
+    await mountAgentRegistry(ctx)
+    await mountToolRuntime(ctx)
     await ctx.plugin(plugin, { ...pluginConfig(home), injectionAnchor: 'stable' })
 
     const { agent, session } = stubAgent('gated-stable-refinement')
@@ -685,8 +693,8 @@ describe('harness-state projection', () => {
     const home = tempHome()
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(ToolRuntime)
+    await mountAgentRegistry(ctx)
+    await mountToolRuntime(ctx)
     await ctx.plugin(plugin, pluginConfig(home))
 
     const { agent } = stubAgent('gated-vacuous-first-step')
@@ -763,8 +771,8 @@ describe('manual Dream control plane', () => {
   ])('never writes assets or calls the planner without Evolution: %j', async args => {
     const home = tempHome(), ctx = new Context(), llm = makePlanLlm(PLAN)
     await ctx.plugin(SystemPrompt)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(ToolRuntime)
+    await mountAgentRegistry(ctx)
+    await mountToolRuntime(ctx)
     ctx.provide('llm', llm as never)
     await ctx.plugin(plugin, pluginConfig(home))
     const json = resultJson(await execute(ctx, 'harness_refine', args, stubAgent('manual-gate').agent))
