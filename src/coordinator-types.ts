@@ -8,7 +8,6 @@
 
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Complete } from './planner.ts'
-import type { OwnerCandidateReport } from './owner-candidates.ts'
 import type { HostRequestRegistry } from './request-snapshot.ts'
 import type { PlannerPrefixCacheMode } from './cache-detect.ts'
 import type { HarnessStore } from './store.ts'
@@ -84,8 +83,6 @@ export interface RefineExecutionResult {
   refinement?: RefinementResult
   materialization?: MaterializationResult
   diagnostics?: DiagnosticReport
-  /** Present once a committed refinement's cross-domain edits were handed over. */
-  ownerCandidates?: OwnerCandidateReport
   failedAt?: ExecutionPhase
   error?: { code: RefineErrorCode; message: string }
 }

@@ -131,15 +131,6 @@ const OUTPUT_SCHEMA = {
       properties: MATERIALIZATION_OUTPUT_PROPERTIES,
     },
     diagnostics: DIAGNOSTICS_OUTPUT_SCHEMA,
-    owner_candidates: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        forwarded: { type: 'integer' },
-        deferred: { type: 'integer' },
-        failed: { type: 'integer' },
-      },
-    },
   },
 } as const
 
@@ -320,7 +311,6 @@ function summarizeExecution(execution: RefineExecutionResult, scope: 'local' | '
     })),
     ...(execution.materialization === undefined ? {} : { materialization: toToolMaterialization(execution.materialization) }),
     ...(execution.diagnostics === undefined ? {} : { diagnostics: toToolDiagnostics(execution.diagnostics) }),
-    ...(execution.ownerCandidates === undefined ? {} : { owner_candidates: execution.ownerCandidates }),
   }
 }
 

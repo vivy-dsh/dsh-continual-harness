@@ -35,6 +35,9 @@ export function createRuntimeSkillOwner(ctx: Context, home: string, skillsDir: s
         await authorize(input, 'skill:stage'); return owner.stageCandidate(input)
       }
       if (path === '/status') return owner.status((body ?? {}) as Parameters<SkillOwner['status']>[0])
+      // Read-only: the approval board aggregates what is waiting, and staging/deciding stay on their own
+      // routes so this can never become a second write entry.
+      if (path === '/pending') return owner.pending()
       throw Object.assign(new Error('Unknown SkillOwner operation'), { code: 'SKILL_ROUTE' })
     } }))
   })
