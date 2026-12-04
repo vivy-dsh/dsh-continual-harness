@@ -27,7 +27,7 @@ export type PlanRequest = {
   scope: HarnessScope
   source: 'tool' | 'command'
   instructions?: string
-  /** Dream request that owns the refinement, so cross-domain candidates have a home. */
+  /** Refinement request that owns the plan, so cross-domain candidates have a home. */
   requestId?: string
   subjectId?: string
   evidenceRefs?: unknown[]
@@ -42,6 +42,12 @@ export type AutomaticPlanRequest = {
   source: 'automatic'
   instructions?: string
   automaticContext: { reason: AutoRefineReason; reviewRationale: string }
+  /** Refinement identity a caller already froze; the coordinator mints one when absent. */
+  requestId?: string
+  /** Owner of the candidates this run stages; defaults to the installation subject. */
+  subjectId?: string
+  /** Caller-supplied citations; absent lets the coordinator stamp the session tail instead. */
+  evidenceRefs?: unknown[]
   signal?: AbortSignal
 }
 
@@ -75,7 +81,6 @@ export type RefineErrorCode =
   | 'unexpected-error'
 
 export interface RefineExecutionResult {
-  dreamRequest?: { id?: string; status?: string; inputId?: string; skipped?: boolean; reason?: string }
   commitStatus: CommitStatus
   approval: 'not-required' | 'approved' | 'rejected' | 'pending'
   appliedCount: number

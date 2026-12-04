@@ -864,3 +864,70 @@ describe('Route A planning input', () => {
     expect(logger.info).toHaveBeenCalledWith('harness refine planning route: A')
   })
 })
+
+describe('skill staging contract', () => {
+  const skillProposal = {
+    id: 'refine_1',
+    summary: 'one lesson',
+    edits: [{ action: 'create', kind: 'skill', id: 'lint-first', blastRadius: 'project', content: '# lint-first\nRun lint before committing.' }],
+  }
+
+  function agentWithLesson(id: string): Agent {
+    const live = agent(id)
+    live.session.append(
+      'user/message',
+      createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'always run pnpm lint before committing' }] }),
+      { surfaceOp: 'append' },
+    )
+    return live
+  }
+
+  function ownerSpy() {
+    const staged: Array<Record<string, unknown>> = []
+    const skillOwner = {
+      currentDigest: () => null,
+      stageCandidate: (input: Record<string, unknown>) => {
+        staged.push(input)
+        return { candidateId: `candidate-${staged.length}` }
+      },
+    }
+    return { skillOwner: skillOwner as never, staged }
+  }
+
+  it('stamps the session tail as evidence instead of asking the model for ids', async () => {
+    const store = fakeStore()
+    const { skillOwner, staged } = ownerSpy()
+    const coordinator = createRefineCoordinator({ store, skillOwner, completeFor: () => cannedComplete(skillProposal) })
+    const live = agentWithLesson('stamp-agent')
+    const result = await coordinator.execute({ mode: 'plan', agent: live, scope: 'local', source: 'tool' })
+
+    expect(result.approval).toBe('pending')
+    expect(result.error?.code).toBe('human-approval-required')
+    expect(staged).toHaveLength(1)
+    expect(staged[0]?.requestId).toBe('refine:refine_1')
+    expect(typeof staged[0]?.subjectId).toBe('string')
+    expect(staged[0]?.evidenceRefs).toHaveLength(1)
+    expect(staged[0]?.evidenceRefs).toEqual([
+      expect.objectContaining({ id: expect.stringMatching(/^event:[a-f0-9]{64}$/), sessionId: 'stamp-agent', seq: expect.any(Number) }),
+    ])
+    // Staging is the end of the path: harness state never receives the skill edit directly.
+    expect(store.applyRefinement).not.toHaveBeenCalled()
+  })
+
+  it('lets the automatic gate stage a skill too, so one pipeline serves every source', async () => {
+    const { skillOwner, staged } = ownerSpy()
+    const coordinator = createRefineCoordinator({ store: fakeStore(), skillOwner, completeFor: () => cannedComplete(skillProposal) })
+    const result = await coordinator.execute({
+      mode: 'plan',
+      agent: agentWithLesson('auto-agent'),
+      scope: 'local',
+      source: 'automatic',
+      automaticContext: { reason: 'turns', reviewRationale: 'a repeated correction' },
+    })
+
+    expect(result.approval).toBe('pending')
+    expect(result.error?.code).toBe('human-approval-required')
+    expect(staged).toHaveLength(1)
+  })
+})
+

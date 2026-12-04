@@ -7,7 +7,7 @@ import { isHarnessOwnedBundle, referencedFilePaths, renderSkillMarkdown, validat
 export interface SkillAsset { content: string; description?: string; files?: Record<string, string> }
 export interface SkillCandidateInput {
   skillId: string; entry: SkillAsset; expectedDigest: string | null; subjectId: string
-  /** The frozen Dream request that authorizes this candidate; the owner re-checks it before staging. */
+  /** The frozen refinement that authorizes this candidate; the owner re-checks it before staging. */
   requestId: string
   evidenceRefs: unknown[]; idempotencyKey: string
   rollbackOf?: string
@@ -262,7 +262,7 @@ export class SkillOwner {
   }
   stageCandidate(input: SkillCandidateInput): OwnerCandidate {
     safeId(input.skillId); assertAsset(input.entry)
-    if (!input.subjectId || !input.requestId || !input.idempotencyKey || !Array.isArray(input.evidenceRefs) || input.evidenceRefs.length === 0) fail('Candidate requires subject, Dream request, idempotency and original evidence references')
+    if (!input.subjectId || !input.requestId || !input.idempotencyKey || !Array.isArray(input.evidenceRefs) || input.evidenceRefs.length === 0) fail('Candidate requires subject, refinement request, idempotency and original evidence references')
     if (input.expectedDigest !== null && !/^[a-f0-9]{64}$/.test(input.expectedDigest)) fail('Explicit baseline digest or null is required')
     return this.locked(() => {
       const key = assetDigest(input.idempotencyKey), index = join(this.root, 'stage-keys', `${key}.json`)
@@ -330,7 +330,7 @@ export class SkillOwner {
    * Commit an approved candidate that already carries a decision receipt.
    * Publication authority is that recorded decision bound to this exact bundle
    * digest, plus the baseline CAS check; there is no validation runner and no
-   * Dream request requirement on this path.
+   * refinement-request requirement on this path.
    */
   publishCandidate(input: { candidateId: string; idempotencyKey: string; subjectId: string }): OwnerPublication {
     const candidate = this.candidate(input.candidateId)

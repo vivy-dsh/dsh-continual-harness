@@ -13,14 +13,18 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { isAbsolute, join } from 'node:path'
 import z from '@deepseek-ai/schemastery'
+import { requireGlobalApproval } from './approval.ts'
 import {
   DEFAULT_PLANNER_SAFETY_RESERVE_TOKENS, DEFAULT_TOKEN_PER_CHAR_RATIO, MIN_PLANNER_OUTPUT_TOKENS,
 } from './budget.ts'
-import { DEFAULT_PLANNER_MAX_TOKENS } from './complete.ts'
+import { completeViaAgent, DEFAULT_PLANNER_MAX_TOKENS } from './complete.ts'
 import type { PlannerPrefixCacheMode } from './cache-detect.ts'
+import { createRefineCoordinator } from './coordinator.ts'
 import { registerRefineCommand } from './command.ts'
 import type { CommandsCapability } from './command.ts'
-import { DEFAULT_COOLDOWN_MS, DEFAULT_TURN_INTERVAL } from './driver.ts'
+import { createDiagnosticRunner, structuralProvider } from './diagnostics.ts'
+import { DEFAULT_COOLDOWN_MS, DEFAULT_TURN_INTERVAL, registerHarnessDriver } from './driver.ts'
+import { securityProvider } from './scan.ts'
 import { DEFAULT_SKILL_BUNDLE_LIMITS } from './skills.ts'
 import { HARNESS_REFINEMENT_EVENT, OWNED_REFINEMENT_KINDS, registerSessionEventType } from './domain.ts'
 import { attachFileLog, PLUGIN_LOG_FILE_NAME } from './logfile.ts'
@@ -33,7 +37,6 @@ import { installHostRequestSnapshot } from './request-snapshot.ts'
 import { HarnessStore } from './store.ts'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { SkillOwner } from './skill-owner.ts'
-import { createManualDreamCoordinator } from './dream-adapter.ts'
 import { createRuntimeSkillOwner } from './skill-owner-runtime.ts'
 import { defaultHarnessHome } from './storage.ts'
 import { registerBenchmarkTool } from './tool-benchmark.ts'
@@ -289,12 +292,69 @@ export function apply(ctx: Context, config: Config): void {
   // projection for both the tool and the automatic driver. The same
   // coordinator carries the post-apply diagnostics runner, so tool, command,
   // and automatic gate all see one report per commit.
-  installHostRequestSnapshot(ctx)
-  // Production refinement always asks Evolution for one Dream refinement Session.
-  // The legacy planning library remains available to tests and embedders only.
-  const coordinator = createManualDreamCoordinator(candidateHome)
+  const hostRequests = installHostRequestSnapshot(ctx)
+  // The native planner is the only executor (2026-12-03): Route A reuses the host request
+  // snapshot, so the planner call reads the session prefix at cache-read cost.
+  const coordinator = createRefineCoordinator({
+    skillOwner,
+    store,
+    logger: ctx.logger('harness'),
+    completeFor: agent => completeViaAgent(ctx, agent, config.plannerMaxTokens),
+    maxTrajectoryChars: config.maxTrajectoryChars,
+    hostRequests,
+    resolveContextWindow: async (provider, model, signal) => {
+      const llm = ctx.get('llm')
+      if (llm === undefined) return undefined
+      try {
+        const info = await llm.resolveModelInfo(provider, model, signal)
+        return info?.context?.contextWindow
+      } catch {
+        return undefined
+      }
+    },
+    // exactOptionalPropertyTypes: only present the optional fields when set.
+    ...(config.plannerTokenPerCharRatio === undefined ? {} : { plannerTokenPerCharRatio: config.plannerTokenPerCharRatio }),
+    ...(config.plannerSafetyReserveTokens === undefined ? {} : { plannerSafetyReserveTokens: config.plannerSafetyReserveTokens }),
+    ...(config.minPlannerOutputTokens === undefined ? {} : { minPlannerOutputTokens: config.minPlannerOutputTokens }),
+    plannerMaxTokens: config.plannerMaxTokens,
+    ...(config.plannerPrefixCache === undefined ? {} : { plannerPrefixCache: config.plannerPrefixCache }),
+    ...(config.trajectorySignalRatio === undefined ? {} : { trajectorySignalRatio: config.trajectorySignalRatio }),
+    ...(config.diagnosticsEnabled
+      ? {
+        diagnostics: createDiagnosticRunner({
+          structural: structuralProvider,
+          ...(config.securityEnabled ? { security: securityProvider } : {}),
+          enableSecurity: config.securityEnabled,
+        }),
+      }
+      : {}),
+    ...(config.requireGlobalApproval
+      ? {
+        requireGlobalApproval: async (agent, signal, summary) => {
+          try {
+            await requireGlobalApproval(ctx, agent, signal, `Target: global store; planner plan: ${summary}`)
+          } catch (error) {
+            throw new Error(`global write not approved: ${error instanceof Error ? error.message : String(error)}`)
+          }
+        },
+        requireGlobalApprovalForTool: true,
+      }
+      : {}),
+  })
   registerHarnessTool(ctx, coordinator, {
     defaultGlobal: config.defaultGlobal,
+  })
+  // The automatic gate: `autoRefine.enabled` is its switch.
+  const auto = config.autoRefine
+  registerHarnessDriver(ctx, coordinator, store, {
+    enabled: auto?.enabled ?? true,
+    turnInterval: auto?.turnInterval ?? DEFAULT_TURN_INTERVAL,
+    cooldownMs: auto?.cooldownMs ?? DEFAULT_COOLDOWN_MS,
+    compact: auto?.compact ?? true,
+    plannerMaxTokens: config.plannerMaxTokens,
+    maxTrajectoryChars: config.maxTrajectoryChars,
+    trajectorySignalRatio: config.trajectorySignalRatio ?? DEFAULT_TRAJECTORY_SIGNAL_RATIO,
+    auditReviews: config.auditReviews,
   })
   // The /refine command adapter is an optional host capability: it registers
   // only when the Cordis context provides a `commands` service, and the

@@ -13,11 +13,19 @@
     - id: continual-harness
       name: dsh-continual-harness
       config:
-        defaultGlobal: true
+        # Session-scoped entries by default: a lesson learned in one conversation stays there unless
+        # the planner explicitly targets the global store.
+        defaultGlobal: false
+        # Skill edits must reach the owner: the default ['skill'] would block them entirely.
+        protectedKinds: []
+        # A human decides every skill publication in the panel; this gates global writes earlier.
+        requireGlobalApproval: true
+        # The automatic gate: one review per 25 assistant turns (or a compaction), 20-minute cooldown.
+        autoRefine:
+          enabled: true
+          turnInterval: 25
+          compact: true
+          cooldownMs: 1200000
         # harnessRoot: /absolute/path/to/harness   # override the default dsh data dir
         # maxTrajectoryChars: 80000
         # plannerMaxTokens: 32000
-        # autoRefine:
-        #   turnInterval: 25
-        #   compact: true
-        #   cooldownMs: 1200000

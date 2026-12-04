@@ -22,7 +22,7 @@ A single npm package (`dsh-continual-harness`) takes effect through the followin
 | Capability | Mechanism |
 | --- | --- |
 | State projection (inject harness context each step) | `agent/pre-step` waterfall listener; incremental injection when the content digest changes |
-| Review and refinement | Explicit only in this deployment: `harness_refine`, `/refine`, and `harness_wrapup` run when invoked. The automatic turn-interval gate is no longer registered; the orchestrator decides when to refine |
+| Review and refinement | This plugin's own native planner plus the automatic turn-interval gate; it is the only executor |
 | Manual refinement tool | Registers the `harness_refine` tool (directly callable by the LLM, supports rollback) |
 | Manual refinement command | Optional `/refine` slash command, registered through the host `commands` capability (`@deepseek-ai/dsh-commands`) when present |
 | Memory lifecycle | Manual archive/unarchive/pin through refinement metadata; archived entries are hidden from injection and skill materialization |
@@ -32,7 +32,7 @@ A single npm package (`dsh-continual-harness`) takes effect through the followin
 | Invariant guard | `harness/refinement` event validation + batched failure reporting |
 | Explicit A/B benchmark | Single `harness_benchmark` action tool: fixed frozen cases, pre-refinement reference snapshots, and same-round reference/candidate A/B runs with code-owned decisions |
 
-`harness_refine`, `/refine`, and `harness_wrapup` run when invoked explicitly. Automatic refinement belongs to the orchestrator: existing profiles keep loading because the `autoRefine` and `auditReviews` keys are still accepted, but neither starts a review, a gate pass, or a disposal drain any more.
+`harness_refine`, `/refine`, and `harness_wrapup` run when invoked explicitly. The native planner is the only executor — Route A reuses the host request snapshot, so the planner reads the session prefix at cache-read cost — and registers the automatic turn-interval gate that `autoRefine` configures. Every skill edit is staged for a human decision: the coordinator stamps the citations itself from real session events (`event:<sha256>` plus `sessionId`/`seq`), so the planner never carries event ids, and a staged candidate becomes live only after the panel approves it.
 
 ### Ownership boundaries
 
@@ -144,14 +144,14 @@ Verified against dsh `0.2.2-rc.3` with `pnpm typecheck`, `pnpm build`, and the f
 | `plannerPrefixCache` | `auto` | Planning input route: `auto` (Route A warm session prefix when the session shows `cacheReadTokens > 0`, falling back to Route B on a truncated reply), `session` (always Route A), `off` (always Route B summary) |
 | `plannerPrefixMaxChars` | 12000 | Tail-biased character cap for the Route A session prefix (`deriveMessages` text) |
 | `trajectorySignalRatio` | 0.5 | Fraction of the Route B trajectory budget kept verbatim (signal layer) vs digested |
-| `autoRefine` | `{turnInterval: 25, compact: true, cooldownMs: 1200000}` | Accepted for profile compatibility and ignored: this build registers no automatic gate, so the key starts no review and no disposal drain |
+| `autoRefine` | `{turnInterval: 25, compact: true, cooldownMs: 1200000}` | Automatic gate settings; turning it off leaves the manual tool and command working |
 | `requireGlobalApproval` | `false` | Require explicit human approval before a global write commits (conservative mode) |
 | `maxInjectedEntriesPerKind` | `6` | Positive-integer cap (step 1, minimum 1) for ranked injected entries per kind |
 | `injectionAnchor` | `stable` | What the injected block is selected by: `stable` (session opening request + project cwd — same entries all session, so the provider's cached prefix survives a topic change) or `query` (re-selected from the live question) |
 | `wrapupEnabled` | `true` | Register the optional `harness_wrapup` session wrap-up tool |
 | `diagnosticsEnabled` | `true` | Run post-apply structural diagnostics after each committed refinement |
 | `securityEnabled` | `false` | Enable the local security (credential-pattern) diagnostic provider |
-| `auditReviews` | `true` | Accepted for profile compatibility; without the automatic gate no verdict is appended to `reviews.jsonl` |
+| `auditReviews` | `true` | Append each automatic gate verdict to `reviews.jsonl` |
 | `logToFile` | `true` | Persist harness logs to `continual-harness.log` (JSONL, `0600`, rotated) |
 | `logMaxBytes` | `5242880` (5 MB) | Rotation cap for the harness log file |
 | `maxEntryGrowth` | `0.5` | Per-commit entry growth fraction cap; `0` disables the check |

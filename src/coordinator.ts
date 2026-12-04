@@ -7,6 +7,8 @@
  * @module dsh-continual-harness
  */
 
+import { createHash } from 'node:crypto'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { isTruncatedReply, planRefinement, REFINEMENT_SYSTEM_PROMPT, scopeInstruction } from './planner.ts'
 import type { CompleteContext } from './planner.ts'
 import {
@@ -43,7 +45,6 @@ import type {
 
 /** One-line summary for a refinement result; shared by the tool and command renderers. */
 export function executionSummary(execution: RefineExecutionResult): string {
-  if (execution.dreamRequest) return execution.dreamRequest.skipped ? `Dream request skipped: ${execution.dreamRequest.reason ?? 'no eligible evidence'}` : `Manual Dream request queued: ${execution.dreamRequest.id ?? 'pending'} (${execution.dreamRequest.status ?? 'pending'}), Input: ${execution.dreamRequest.inputId ?? 'pending'}`
   return execution.refinement?.summary ?? execution.error?.message ?? 'no refinement produced'
 }
 
@@ -78,6 +79,49 @@ function errorResult(
   approval: RefineExecutionResult['approval'] = 'not-required',
 ): RefineExecutionResult {
   return { ...emptyResult(approval), failedAt: phase, error: { code, message } }
+}
+
+/**
+ * The subject a refinement stages under. Evolution used the installation identity for the same
+ * purpose; the harness reads the same variable so a candidate keeps one owner across both paths.
+ * @returns the configured subject id, or the harness-local fallback.
+ */
+function resolvedSubjectId(): string {
+  const configured = process.env.DSH_SUBJECT_ID
+  return typeof configured === 'string' && configured.trim() !== '' ? configured.trim() : 'harness-local'
+}
+
+/**
+ * Evidence for a staged skill candidate, stamped here instead of by the model: the refs name real
+ * session events the planner could have read, so the approval panel can attribute a candidate to the
+ * conversation it came from. Shape matches the attributes the owner and panel already read
+ * (`id` / `sessionId` / `seq` / `at`), never a model-authored digest.
+ * @param agent - the agent whose session owns the events.
+ * @param requested - optional event sequence numbers the planner cited; absent selects the tail.
+ * @returns up to 20 references, oldest first.
+ */
+function stampEvidence(agent: Agent, requested?: unknown): Record<string, unknown>[] {
+  const wanted = Array.isArray(requested)
+    ? requested.filter((seq): seq is number => typeof seq === 'number' && Number.isInteger(seq))
+    : []
+  const session = agent.session
+  const refs: Record<string, unknown>[] = []
+  for (const event of session.snapshotEvents()) {
+    const data = event.data as Record<string, unknown> | undefined
+    const fromUser = event.type === 'user/message'
+      && (data?.source as Record<string, unknown> | undefined)?.kind === 'user'
+    if (!fromUser && event.type !== 'tool/result') continue
+    if (wanted.length > 0 && !wanted.includes(event.seq)) continue
+    const digest = createHash('sha256').update(JSON.stringify({ type: event.type, data: event.data })).digest('hex')
+    refs.push({
+      id: `event:${digest}`,
+      sessionId: String(session.id),
+      seq: event.seq,
+      at: new Date(event.time).toISOString(),
+      eventId: `event:${digest}`,
+    })
+  }
+  return refs.slice(-20)
 }
 
 function isProposal(value: unknown): value is { id: string; summary: string; edits: unknown[] } {
@@ -403,20 +447,34 @@ export function createRefineCoordinator(options: RefineCoordinatorOptions): Refi
       return mutex.run(key, async () => {
         if (request.signal?.aborted) return errorResult('commit', 'aborted', 'refinement request aborted', approval)
         if (options.skillOwner) {
-          // Manual callers and automatic callers use the same owner. Nothing is
-          // applied to harness state or discoverable skill files before this gate.
-          for (const edit of (proposal as RefinementProposal).edits.filter(edit => edit.kind === 'skill')) {
-            if (request.source === 'automatic' || !request.requestId || !request.subjectId || !request.evidenceRefs?.length) return errorResult('validation', 'invalid-request', 'Skill refinement requires an authorized Dream request, subject and original evidence references', approval)
-            if (edit.action === 'delete' || edit.archive === true) return errorResult('validation', 'invalid-proposal', 'Skill removal must be proposed through the owner lifecycle', approval)
-            const prior = baseline.entries.skill[edit.id] as import('./types.ts').SkillEntry | undefined
-            const entry = { ...prior, ...edit }
-            if (typeof entry.content !== 'string') return errorResult('validation', 'invalid-proposal', 'Skill candidate body is missing', approval)
-            try {
-              // Staging is the end of this path: a live skill needs a human
-              // decision recorded by the owner panel, never an automatic commit.
-              const candidate = options.skillOwner.stageCandidate({ skillId: edit.id, entry: { content: entry.content, ...(entry.description === undefined ? {} : { description: entry.description }), ...(entry.files === undefined ? {} : { files: entry.files }) }, expectedDigest: options.skillOwner.currentDigest(edit.id), subjectId: request.subjectId, requestId: request.requestId, evidenceRefs: request.evidenceRefs, idempotencyKey: `refine:${proposal.id}:${edit.id}` })
-              return errorResult('approval', 'human-approval-required', `Skill candidate ${candidate.candidateId} is staged for human review; approve it in the evolution panel`, 'pending')
-            } catch (error) { return errorResult('validation', 'invalid-proposal', error instanceof Error ? error.message : String(error), approval) }
+          // Every skill edit — manual tool, command, or the automatic gate — goes through the owner,
+          // and nothing reaches harness state or a discoverable skill file before this gate. The
+          // citations are stamped here (never model-authored), so one pipeline serves all three
+          // sources without asking the model to carry event ids.
+          const skillEdits = (proposal as RefinementProposal).edits.filter(edit => edit.kind === 'skill')
+          if (skillEdits.length > 0) {
+            const requestId = request.requestId ?? `refine:${proposal.id}`
+            const subjectId = request.subjectId ?? resolvedSubjectId()
+            const evidenceRefs = request.evidenceRefs?.length
+              ? request.evidenceRefs
+              : stampEvidence(request.agent, (proposal as { evidenceSeqs?: unknown }).evidenceSeqs)
+            if (evidenceRefs.length === 0) {
+              return errorResult('validation', 'invalid-request', 'Skill refinement needs at least one source event to cite', approval)
+            }
+            const staged: string[] = []
+            for (const edit of skillEdits) {
+              if (edit.action === 'delete' || edit.archive === true) return errorResult('validation', 'invalid-proposal', 'Skill removal must be proposed through the owner lifecycle', approval)
+              const prior = baseline.entries.skill[edit.id] as import('./types.ts').SkillEntry | undefined
+              const entry = { ...prior, ...edit }
+              if (typeof entry.content !== 'string') return errorResult('validation', 'invalid-proposal', 'Skill candidate body is missing', approval)
+              try {
+                // Staging is the end of this path: a live skill needs a human
+                // decision recorded by the owner panel, never an automatic commit.
+                const candidate = options.skillOwner.stageCandidate({ skillId: edit.id, entry: { content: entry.content, ...(entry.description === undefined ? {} : { description: entry.description }), ...(entry.files === undefined ? {} : { files: entry.files }) }, expectedDigest: options.skillOwner.currentDigest(edit.id), subjectId, requestId, evidenceRefs, idempotencyKey: `refine:${proposal.id}:${edit.id}` })
+                staged.push(candidate.candidateId)
+              } catch (error) { return errorResult('validation', 'invalid-proposal', error instanceof Error ? error.message : String(error), approval) }
+            }
+            return errorResult('approval', 'human-approval-required', `Skill candidate${staged.length > 1 ? 's' : ''} ${staged.join(', ')} staged for human review; approve in the evolution panel`, 'pending')
           }
         }
         // The Store re-reads the target state inside applyRefinement for

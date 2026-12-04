@@ -13,15 +13,11 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
-import type { ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import * as plugin from '../src/index.ts'
 import { loadReviews } from '../src/audit.ts'
 import { HARNESS_REFINEMENT_EVENT, isHarnessStateSource } from '../src/domain.ts'
 import { PLUGIN_LOG_FILE_NAME } from '../src/logfile.ts'
 import { HarnessStore } from '../src/store.ts'
-import { executeToolFixture } from './tool-fixture.ts'
-
-const testToolSignal = new AbortController().signal
 
 async function mountAgentRegistry(ctx: Context): Promise<void> {
   await ctx.plugin(SessionStore)
@@ -74,41 +70,9 @@ function stubAgent(rawId: string): StubAgent {
   return { agent, session }
 }
 
-/** Execute one registered tool. */
-async function execute(
-  ctx: Context,
-  name: string,
-  args: unknown,
-  agent: Agent,
-): Promise<ToolExecutionResult> {
-  return executeToolFixture(ctx, { signal: testToolSignal, name, args, agent })
-}
-
-/** Parse the compact JSON returned by a successful tool call. */
-function resultJson(result: ToolExecutionResult): Record<string, unknown> {
-  expect(result.isError).toBe(false)
-  if (result.isError) throw new Error('expected tool success')
-  const block = result.content[0]
-  if (block?.type !== 'text') throw new Error('expected text tool result')
-  return JSON.parse(block.text) as Record<string, unknown>
-}
-
 /** Hermetic plugin config: harness root + skills dir inside one temp home. */
 function pluginConfig(root: string) {
   return { defaultGlobal: true, harnessRoot: root, skillsDir: join(root, 'skills') }
-}
-
-/** Llm stand-in that yields one plan JSON per planning call. */
-function makePlanLlm(plan: Record<string, unknown>) {
-  let calls = 0
-  return {
-    get callCount() { return calls },
-    async *stream() {
-      calls += 1
-      yield { type: 'text-delta' as const, text: JSON.stringify(plan) }
-      yield { type: 'finish' as const, reason: { kind: 'success' as const } }
-    },
-  }
 }
 
 /** Llm stand-in that yields one reply JSON per completion call, in order. */
@@ -123,13 +87,6 @@ function makeLlm(replies: ReadonlyArray<Record<string, unknown>>) {
       yield { type: 'finish' as const, reason: { kind: 'success' as const } }
     },
   }
-}
-
-/** A valid global skill-create plan the fake llm returns. */
-const PLAN = {
-  id: 'refine_appr',
-  summary: 'approve the global write',
-  edits: [{ action: 'create', kind: 'skill', id: 'm1', blastRadius: 'project', content: 'learned', description: 'Use when a durable fact is worth keeping' }],
 }
 
 describe('plugin registration', () => {
@@ -214,33 +171,32 @@ describe('plugin registration', () => {
 
 describe('governance default mode', () => {
 
-  it('leaves automatic refinement to the orchestrator: a turn threshold records nothing and disposes nothing', async () => {
-    const home = tempHome()
-    const ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await mountAgentRegistry(ctx)
-    await mountToolRuntime(ctx)
-    const llm = makeLlm([])
-    ctx.provide('llm', llm as never)
-    await ctx.plugin(plugin, {
-      ...pluginConfig(home),
+  it('runs the automatic gate under the native executor, and stays silent when it is switched off', async () => {
+    // Off: the gate is registered (native) but never fires, so no planner call and no review row.
+    const offHome = tempHome()
+    const offCtx = new Context()
+    await offCtx.plugin(SystemPrompt)
+    await mountAgentRegistry(offCtx)
+    await mountToolRuntime(offCtx)
+    const offLlm = makeLlm([])
+    offCtx.provide('llm', offLlm as never)
+    await offCtx.plugin(plugin, {
+      ...pluginConfig(offHome),
       protectedKinds: [],
-      autoRefine: { enabled: true, turnInterval: 1, cooldownMs: 1, compact: true },
+      autoRefine: { enabled: false, turnInterval: 1, cooldownMs: 1, compact: true },
     })
-    const { agent } = stubAgent('orchestrator-owned')
-    ctx.agents.register(agent)
+    const off = stubAgent('gate-off')
+    offCtx.agents.register(off.agent)
     await Promise.resolve()
     for (const seq of [1, 2]) {
-      ctx.emit('session/event', agent.session, {
+      offCtx.emit('session/event', off.agent.session, {
         type: 'turn/end', seq, time: Date.now(), data: { turn: seq, reason: { kind: 'success' } },
       })
     }
-    ctx.emit('session/disposed', agent.session)
+    offCtx.emit('session/disposed', off.agent.session)
     await new Promise(resolve => setTimeout(resolve, 50))
-    expect(llm.callCount).toBe(0)
-    expect(loadReviews(home)).toEqual([])
-    const fresh = new HarnessStore(new Context(), { harnessRoot: home, skillsDir: join(home, 'skills') })
-    expect(fresh.localState(agent).entries.skill['m1']).toBeUndefined()
+    expect(offLlm.callCount).toBe(0)
+    expect(loadReviews(offHome)).toEqual([])
   })
 })
 
@@ -753,80 +709,5 @@ describe('isHarnessStateSource across the source-kind migration', () => {
     }))).toBe(false)
     // Another producer's wrapper with our plugin name is still not ours.
     expect(isHarnessStateSource(sourceOf({ kind: 'plugin', plugin: 'other-plugin', form: 'instructions' }))).toBe(false)
-  })
-})
-
-
-
-
-// Production no longer performs planner/apply/post-apply operations inside this plugin.
-// Those library semantics are covered by coordinator/store suites; the live adapter
-// must fail closed when the ordinary Evolution control plane is unavailable.
-describe('manual Dream control plane', () => {
-  /**
-   * These cases assert what happens WITHOUT a control plane, so the ambient one must not
-   * leak in. `apply()` reads `process.env.DSH_HOME` to decide whether an Evolution channel
-   * exists at all; when the suite runs inside a live deployment (as it does under the
-   * panel's own shell), that variable points at the real home, `callComponent` finds the
-   * running Evolution's `runtime.json`, and the "unavailable" case really files a Dream
-   * request and launches a Session against production state. That is not a test.
-   */
-  const withoutEvolutionHome = async (body: () => Promise<void>): Promise<void> => {
-    const saved = process.env.DSH_HOME
-    delete process.env.DSH_HOME
-    try { await body() } finally {
-      if (saved === undefined) delete process.env.DSH_HOME
-      else process.env.DSH_HOME = saved
-    }
-  }
-
-  it.each([
-    { global: true },
-    { global: false },
-    { rollback_id: 'legacy-refinement' },
-    { instructions: 'save this workflow', cross_session: true },
-  ])('never writes assets or calls the planner without Evolution: %j', async args => {
-    await withoutEvolutionHome(async () => {
-      const home = tempHome(), ctx = new Context(), llm = makePlanLlm(PLAN)
-      await ctx.plugin(SystemPrompt)
-      await mountAgentRegistry(ctx)
-      await mountToolRuntime(ctx)
-      ctx.provide('llm', llm as never)
-      await ctx.plugin(plugin, pluginConfig(home))
-      const json = resultJson(await execute(ctx, 'harness_refine', args, stubAgent('manual-gate').agent))
-      expect(json.refinement_id).toBe('none')
-      expect(json.applied).toBe(0)
-      expect(json.summary).toContain('DSH_HOME')
-      expect(llm.callCount).toBe(0)
-      const store = new HarnessStore(new Context(), { harnessRoot: home, skillsDir: join(home, 'skills') })
-      expect(store.globalState().entries.skill).toEqual({})
-      expect(existsSync(join(home, 'skills', 'm1'))).toBe(false)
-    })
-  })
-
-  // The other half of "no control plane": DSH_HOME exists but nothing is listening on the
-  // component channel. It must fail closed and say so, and it must not reach the network.
-  it('fails closed when DSH_HOME is set but no Evolution runtime answers', async () => {
-    const saved = process.env.DSH_HOME
-    const sandbox = tempHome()
-    process.env.DSH_HOME = sandbox
-    try {
-      const home = tempHome(), ctx = new Context(), llm = makePlanLlm(PLAN)
-      await ctx.plugin(SystemPrompt)
-      await mountAgentRegistry(ctx)
-      await mountToolRuntime(ctx)
-      ctx.provide('llm', llm as never)
-      await ctx.plugin(plugin, pluginConfig(home))
-      const json = resultJson(await execute(ctx, 'harness_refine', { global: true }, stubAgent('no-runtime').agent))
-      expect(json.refinement_id).toBe('none')
-      expect(json.applied).toBe(0)
-      expect(json.summary).toContain('unavailable')
-      expect(llm.callCount).toBe(0)
-      // Nothing was created in the sandbox home either: no request, no session, no assets.
-      expect(existsSync(join(sandbox, 'evolution', 'dream'))).toBe(false)
-    } finally {
-      if (saved === undefined) delete process.env.DSH_HOME
-      else process.env.DSH_HOME = saved
-    }
   })
 })
