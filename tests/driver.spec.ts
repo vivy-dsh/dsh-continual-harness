@@ -130,6 +130,16 @@ function turnEnd(session: Session, seq: number): void {
   })
 }
 
+/** A compaction boundary; `error` marks the failed compactions the host also emits. */
+function compactionEnd(session: Session, seq: number, error?: string): void {
+  ctx.emit('session/event', session, {
+    type: 'compaction/end',
+    seq,
+    time: Date.now(),
+    data: { compactionId: `c-${seq}`, ...(error === undefined ? {} : { error }) },
+  })
+}
+
 let ctx: Context
 
 /** Hermetic store: harness root + skills dir both inside one temp home. */
@@ -1051,5 +1061,76 @@ describe('registerHarnessDriver', () => {
     expect(reviews[0]?.refinementId).toBe('auto-1')
     // the materialization failure stays visible but never demotes the commit
     expect(reviews[0]?.rationale).toContain('materialization-failed')
+  })
+
+  it('audits a staged skill candidate as `staged`, never as a failure', async () => {
+    // A skill edit ends the coordinator path at staging, returning
+    // `human-approval-required` with approval 'pending' — that is the SUCCESS
+    // shape. Auditing it as `failed` hid every produced candidate behind an
+    // error label, which is how "it never runs" keeps looking true.
+    ctx = new Context()
+    const execute = vi.fn(async () => ({
+      commitStatus: 'not-committed' as const,
+      approval: 'pending' as const,
+      appliedCount: 0,
+      rejectedCount: 0,
+      failedAt: 'approval' as const,
+      error: {
+        code: 'human-approval-required' as const,
+        message: 'Skill candidate 0d1f staged for human review; approve in the evolution panel',
+      },
+    }))
+    const llm = makeLlm([{ approved: true, rationale: 'a reusable tactic emerged' }])
+    const agents = makeAgents()
+    ctx.provide('llm', llm as never)
+    ctx.provide('agents', agents as never)
+    const home = tempHome()
+    const store = testStore(home)
+    registerHarnessDriver(ctx, { execute }, store, driverOptions({ auditReviews: true }))
+    const agent = stubAgent('driver-staged')
+    agents.register(agent)
+
+    turnEnd(agent.session, 1)
+    await settle()
+
+    const reviews = loadReviews(home)
+    expect(reviews).toHaveLength(1)
+    expect(reviews[0]?.outcome).toBe('staged')
+    expect(reviews[0]?.rationale).toContain('a reusable tactic emerged')
+    expect(reviews[0]?.rationale).toContain('human-approval-required')
+  })
+
+  it('does not start a gate for a compaction that ended in an error', async () => {
+    // A failed compaction did not fold the history; reviewing here reads a
+    // half-written context and spends the cooldown on it.
+    ctx = new Context()
+    const llm = makeLlm([{ approved: true, rationale: 'should never be asked' }])
+    const agents = makeAgents()
+    ctx.provide('llm', llm as never)
+    ctx.provide('agents', agents as never)
+    const home = tempHome()
+    const store = testStore(home)
+    const execute = vi.fn(async () => ({
+      commitStatus: 'not-committed' as const,
+      approval: 'not-required' as const,
+      appliedCount: 0,
+      rejectedCount: 0,
+    }))
+    // turnInterval high enough that only the compaction path can fire.
+    registerHarnessDriver(ctx, { execute }, store, driverOptions({ turnInterval: 100, auditReviews: true }))
+    const agent = stubAgent('driver-compact-failed')
+    agents.register(agent)
+
+    compactionEnd(agent.session, 1, 'Request timed out.')
+    await settle()
+
+    expect(llm.callCount).toBe(0)
+    expect(loadReviews(home)).toHaveLength(0)
+
+    // A clean compaction still fires the gate, so the guard is specific.
+    compactionEnd(agent.session, 2)
+    await settle()
+    expect(llm.callCount).toBe(1)
+    expect(loadReviews(home)).toHaveLength(1)
   })
 })

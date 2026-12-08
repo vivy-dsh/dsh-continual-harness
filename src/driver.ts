@@ -110,6 +110,12 @@ export function registerHarnessDriver(
     // by the compaction capability, so it falls outside this package's union.
     const rawType = (event as { type: string }).type
     if (rawType === 'compaction/end' && options.compact) {
+      // A compaction that ended in an error did not fold the history: the
+      // session is left mid-shape, so a review here would read a half-written
+      // context and, worse, spend the cooldown on it. Reviews are cheap to
+      // defer and expensive to waste, so a failed compaction never triggers one.
+      const failure = (event as { data?: { error?: unknown } }).data?.error
+      if (failure !== undefined && failure !== null && failure !== '') return
       scheduleGate(String(session.id), state, 'compact')
     }
   })
@@ -281,6 +287,18 @@ function auditForExecution(
     ...diagnosticsNotes(execution.diagnostics),
   ]
   if (execution.commitStatus === 'not-committed') {
+    // A skill edit ends this path at staging, by design: the coordinator returns
+    // `human-approval-required` once the candidate is safely in the owner store,
+    // waiting for a person. That is a SUCCESS, and auditing it as `failed` hid
+    // every produced candidate behind an error label on the panel. It gets its
+    // own outcome so "the gate worked and produced something" stays visible
+    // while still ungated by a human.
+    if (execution.approval === 'pending') {
+      return {
+        outcome: 'staged',
+        extra: { rationale: [reviewRationale, ...notes].join(' — ') },
+      }
+    }
     if (notes.length > 0) {
       return {
         outcome: 'failed',

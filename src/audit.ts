@@ -23,8 +23,13 @@ export interface ReviewRecord {
   trigger: 'turn-interval' | 'compact' | 'manual'
   /** Assistant turns since the last review (0 when the counter was reset). */
   turnsSinceLastReview: number
-  /** The gate verdict. */
-  outcome: 'approved' | 'declined' | 'failed' | 'assessed' | 'deferred'
+  /**
+   * The gate verdict. `staged` means the pass produced a skill candidate that is
+   * safely in the owner store and now waits for a human decision — a success,
+   * never a failure, and deliberately distinct from `approved` (nothing is live
+   * yet) and from `assessed` (nothing was produced at all).
+   */
+  outcome: 'approved' | 'declined' | 'failed' | 'assessed' | 'deferred' | 'staged'
   /** One-line justification from the review gate. */
   rationale?: string
   /** Id of the committed refinement, when one was applied. */
